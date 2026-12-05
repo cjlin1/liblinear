@@ -24,6 +24,8 @@ double lower=-1.0,upper=1.0,y_lower,y_upper;
 int y_scaling = 0;
 double *feature_max;
 double *feature_min;
+int *zero_count;
+int *next_output;
 double y_max = -DBL_MAX;
 double y_min = DBL_MAX;
 int max_index;
@@ -36,6 +38,8 @@ long int new_num_nonzeros = 0;
 
 void output_target(double value);
 void output(int index, double value);
+int zero_is_output(int index);
+int read_element(char *p, int *index, double *value);
 char* readline(FILE *input);
 int clean_up(FILE *fp_restore, FILE *fp, const char *msg);
 
@@ -140,7 +144,7 @@ int main(int argc,char **argv)
 
 		SKIP_TARGET
 
-		while(sscanf(p,"%d:%*f",&index)==1)
+		while(read_element(p,&index,NULL))
 		{
 			max_index = max(max_index, index);
 			min_index = min(min_index, index);
@@ -170,6 +174,15 @@ int main(int argc,char **argv)
 		feature_min[i]=DBL_MAX;
 	}
 
+	/* zero_count[i] > 0 after the prefix sum if feature i is zero in some instance */
+	zero_count = (int *)calloc(max_index+2, sizeof(int));
+	next_output = (int *)malloc((max_index+2)* sizeof(int));
+	if(zero_count == NULL || next_output == NULL)
+	{
+		fprintf(stderr,"can't allocate enough memory\n");
+		exit(1);
+	}
+
 	/* pass 2: find out min/max value */
 	while(readline(fp)!=NULL)
 	{
@@ -185,12 +198,12 @@ int main(int argc,char **argv)
 
 		SKIP_TARGET
 
-		while(sscanf(p,"%d:%lf",&index,&value)==2)
+		while(read_element(p,&index,&value))
 		{
-			for(i=next_index;i<index;i++)
+			if(next_index<index)
 			{
-				feature_max[i]=max(feature_max[i],0);
-				feature_min[i]=min(feature_min[i],0);
+				zero_count[next_index]++;
+				zero_count[index]--;
 			}
 
 			feature_max[index]=max(feature_max[index],value);
@@ -200,7 +213,17 @@ int main(int argc,char **argv)
 			next_index=index+1;
 		}
 
-		for(i=next_index;i<=max_index;i++)
+		if(next_index<=max_index)
+		{
+			zero_count[next_index]++;
+			zero_count[max_index+1]--;
+		}
+	}
+
+	for(i=1;i<=max_index;i++)
+	{
+		zero_count[i] += zero_count[i-1];
+		if(zero_count[i] > 0)
 		{
 			feature_max[i]=max(feature_max[i],0);
 			feature_min[i]=min(feature_min[i],0);
@@ -292,6 +315,11 @@ int main(int argc,char **argv)
 		fclose(fp_save);
 	}
 
+	/* next_output[i]: smallest j >= i for which output(j,0) prints something */
+	next_output[max_index+1] = max_index+1;
+	for(i=max_index;i>=1;i--)
+		next_output[i] = zero_is_output(i) ? i : next_output[i+1];
+
 	/* pass 3: scale */
 	while(readline(fp)!=NULL)
 	{
@@ -306,9 +334,9 @@ int main(int argc,char **argv)
 
 		SKIP_TARGET
 
-		while(sscanf(p,"%d:%lf",&index,&value)==2)
+		while(read_element(p,&index,&value))
 		{
-			for(i=next_index;i<index;i++)
+			for(i=next_output[next_index];i<index;i=next_output[i+1])
 				output(i,0);
 
 			output(index,value);
@@ -317,7 +345,7 @@ int main(int argc,char **argv)
 			next_index=index+1;
 		}
 
-		for(i=next_index;i<=max_index;i++)
+		for(i=next_output[next_index];i<=max_index;i=next_output[i+1])
 			output(i,0);
 
 		printf("\n");
@@ -333,6 +361,8 @@ int main(int argc,char **argv)
 	free(line);
 	free(feature_max);
 	free(feature_min);
+	free(zero_count);
+	free(next_output);
 	fclose(fp);
 	return 0;
 }
@@ -344,7 +374,7 @@ char* readline(FILE *input)
 	if(fgets(line,max_line_len,input) == NULL)
 		return NULL;
 
-	while(strrchr(line,'\n') == NULL)
+	while(strchr(line,'\n') == NULL)
 	{
 		max_line_len *= 2;
 		line = (char *) realloc(line, max_line_len);
@@ -391,12 +421,46 @@ void output(int index, double value)
 	}
 }
 
+/* same as sscanf(p,"%d:%lf",index,value)==2, or sscanf(p,"%d:%*f",index)==1 if value is NULL,
+   without scanning the rest of the line on every call */
+int read_element(char *p, int *index, double *value)
+{
+	char *endptr;
+
+	*index = (int) strtol(p,&endptr,10);
+	if(endptr == p)
+		return 0;
+	if(value == NULL)
+		return 1;
+	if(*endptr != ':')
+		return 0;
+	p = endptr+1;
+	*value = strtod(p,&endptr);
+	return endptr != p;
+}
+
+/* whether output(index,0) prints anything */
+int zero_is_output(int index)
+{
+	if(feature_max[index] == feature_min[index])
+		return 0;
+	if(feature_min[index] == 0)
+		return lower != 0;
+	if(feature_max[index] == 0)
+		return upper != 0;
+	return lower + (upper-lower) *
+		(0-feature_min[index])/
+		(feature_max[index]-feature_min[index]) != 0;
+}
+
 int clean_up(FILE *fp_restore, FILE *fp, const char* msg)
 {
 	fprintf(stderr,	"%s", msg);
 	free(line);
 	free(feature_max);
 	free(feature_min);
+	free(zero_count);
+	free(next_output);
 	fclose(fp);
 	if (fp_restore)
 		fclose(fp_restore);
