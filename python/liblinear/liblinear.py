@@ -152,11 +152,12 @@ def csr_to_problem_jit(l, x_val, x_ind, x_rowptr, prob_val, prob_ind, prob_rowpt
             prob_ind[j-b1+b2] = x_ind[j]+1
             prob_val[j-b1+b2] = x_val[j]
 def csr_to_problem_nojit(l, x_val, x_ind, x_rowptr, prob_val, prob_ind, prob_rowptr):
-    for i in range(l):
-        x_slice = slice(x_rowptr[i], x_rowptr[i+1])
-        prob_slice = slice(prob_rowptr[i], prob_rowptr[i+1]-2)
-        prob_ind[prob_slice] = x_ind[x_slice]+1
-        prob_val[prob_slice] = x_val[x_slice]
+    nnz = x_rowptr[l]
+    is_feature = np.ones(len(prob_ind), dtype=bool)
+    is_feature[prob_rowptr[1:]-1] = False
+    is_feature[prob_rowptr[1:]-2] = False
+    prob_ind[is_feature] = x_ind[:nnz]+1
+    prob_val[is_feature] = x_val[:nnz]
 
 def csr_to_problem(x, prob):
     if not x.has_sorted_indices:
