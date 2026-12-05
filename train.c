@@ -4,6 +4,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include "linear.h"
 #define Malloc(type,n) (type *)malloc((n)*sizeof(type))
 #define INF HUGE_VAL
@@ -76,7 +77,7 @@ static char* readline(FILE *input)
 	if(fgets(line,max_line_len,input) == NULL)
 		return NULL;
 
-	while(strrchr(line,'\n') == NULL)
+	while(strchr(line,'\n') == NULL)
 	{
 		max_line_len *= 2;
 		line = (char *) realloc(line,max_line_len);
@@ -379,7 +380,7 @@ void parse_command_line(int argc, char **argv, char *input_file_name, char *mode
 // read in a problem (in libsvm format)
 void read_problem(const char *filename)
 {
-	int max_index, inst_max_index, i;
+	int max_index, inst_max_index, index, i;
 	size_t elements, j;
 	FILE *fp = fopen(filename,"r");
 	char *endptr;
@@ -397,15 +398,13 @@ void read_problem(const char *filename)
 	line = Malloc(char,max_line_len);
 	while(readline(fp)!=NULL)
 	{
-		char *p = strtok(line," \t"); // label
+		char *p = line;
 
-		// features
-		while(1)
+		// features; each one needs its own ':', so this never undercounts
+		while((p = strchr(p,':')) != NULL)
 		{
-			p = strtok(NULL," \t");
-			if(p == NULL || *p == '\n') // check '\n' as ' ' may be after the last feature
-				break;
 			elements++;
+			p++;
 		}
 		elements++; // for bias term
 		prob.l++;
@@ -422,32 +421,39 @@ void read_problem(const char *filename)
 	j=0;
 	for(i=0;i<prob.l;i++)
 	{
-		inst_max_index = 0; // strtol gives 0 if wrong format
+		inst_max_index = 0;
 		readline(fp);
 		prob.x[i] = &x_space[j];
-		label = strtok(line," \t\n");
-		if(label == NULL) // empty line
+		label = line;
+		while(isspace(*label))
+			label++;
+		if(*label == '\0') // empty line
 			exit_input_error(i+1);
 
 		prob.y[i] = strtod(label,&endptr);
-		if(endptr == label || *endptr != '\0')
+		if(endptr == label || (*endptr != '\0' && !isspace(*endptr)))
 			exit_input_error(i+1);
 
 		while(1)
 		{
-			idx = strtok(NULL,":");
-			val = strtok(NULL," \t");
-
-			if(val == NULL)
+			idx = endptr;
+			while(isspace(*idx))
+				idx++;
+			if(*idx == '\0')
 				break;
 
-			errno = 0;
-			x_space[j].index = (int) strtol(idx,&endptr,10);
-			if(endptr == idx || errno != 0 || *endptr != '\0' || x_space[j].index <= inst_max_index)
+			index = 0;
+			for(endptr = idx; *endptr >= '0' && *endptr <= '9'; endptr++)
+			{
+				if(index > (INT_MAX - (*endptr - '0')) / 10)
+					exit_input_error(i+1);
+				index = index*10 + (*endptr - '0');
+			}
+			if(*endptr != ':' || index <= inst_max_index)
 				exit_input_error(i+1);
-			else
-				inst_max_index = x_space[j].index;
+			x_space[j].index = inst_max_index = index;
 
+			val = endptr+1;
 			errno = 0;
 			x_space[j].value = strtod(val,&endptr);
 			if(endptr == val || errno != 0 || (*endptr != '\0' && !isspace(*endptr)))

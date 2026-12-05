@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include "linear.h"
 
 int print_null(const char *s,...) {return 0;}
@@ -31,7 +32,7 @@ static char* readline(FILE *input)
 	if(fgets(line,max_line_len,input) == NULL)
 		return NULL;
 
-	while(strrchr(line,'\n') == NULL)
+	while(strchr(line,'\n') == NULL)
 	{
 		max_line_len *= 2;
 		line = (char *) realloc(line,max_line_len);
@@ -85,14 +86,17 @@ void do_predict(FILE *input, FILE *output)
 		int i = 0;
 		double target_label, predict_label;
 		char *idx, *val, *label, *endptr;
-		int inst_max_index = 0; // strtol gives 0 if wrong format
+		int inst_max_index = 0;
+		int index;
 
-		label = strtok(line," \t\n");
-		if(label == NULL) // empty line
+		label = line;
+		while(isspace(*label))
+			label++;
+		if(*label == '\0') // empty line
 			exit_input_error(total+1);
 
 		target_label = strtod(label,&endptr);
-		if(endptr == label || *endptr != '\0')
+		if(endptr == label || (*endptr != '\0' && !isspace(*endptr)))
 			exit_input_error(total+1);
 
 		while(1)
@@ -103,17 +107,24 @@ void do_predict(FILE *input, FILE *output)
 				x = (struct feature_node *) realloc(x,max_nr_attr*sizeof(struct feature_node));
 			}
 
-			idx = strtok(NULL,":");
-			val = strtok(NULL," \t");
-
-			if(val == NULL)
+			idx = endptr;
+			while(isspace(*idx))
+				idx++;
+			if(*idx == '\0')
 				break;
-			errno = 0;
-			x[i].index = (int) strtol(idx,&endptr,10);
-			if(endptr == idx || errno != 0 || *endptr != '\0' || x[i].index <= inst_max_index)
+
+			index = 0;
+			for(endptr = idx; *endptr >= '0' && *endptr <= '9'; endptr++)
+			{
+				if(index > (INT_MAX - (*endptr - '0')) / 10)
+					exit_input_error(total+1);
+				index = index*10 + (*endptr - '0');
+			}
+			if(*endptr != ':' || index <= inst_max_index)
 				exit_input_error(total+1);
-			else
-				inst_max_index = x[i].index;
+			x[i].index = inst_max_index = index;
+
+			val = endptr+1;
 
 			errno = 0;
 			x[i].value = strtod(val,&endptr);
