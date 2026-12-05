@@ -3,7 +3,8 @@ from .liblinear import *
 from .liblinear import __all__ as liblinear_all
 from .commonutil import *
 from .commonutil import __all__ as common_all
-from ctypes import c_double
+from .liblinear import csr_to_problem
+from ctypes import c_double, c_uint64, POINTER, cast, sizeof
 
 try:
     import numpy as np
@@ -164,6 +165,23 @@ def train(arg1, arg2=None, arg3=None):
 
         return m
 
+def gen_feature_node_rows(x, nr_feature, biasterm, block_size=10000):
+    # Convert a block of rows at a time with csr_to_problem, so memory stays
+    # bounded while avoiding a Python loop over the nonzeros of each row.
+    for start in range(0, x.shape[0], block_size):
+        block = sparse.csr_matrix(x[start:start+block_size])
+        if block.shape[1] > nr_feature:
+            block = block[:, :nr_feature]
+        prob = problem.__new__(problem)
+        csr_to_problem(block, prob)
+        prob.x_space["index"][prob.rowptr[1:]-2] = biasterm.index
+        prob.x_space["value"][prob.rowptr[1:]-2] = biasterm.value
+        rows = (POINTER(feature_node) * block.shape[0])()
+        np.ctypeslib.as_array(cast(rows, POINTER(c_uint64)), (block.shape[0],))[:] = \
+            prob.rowptr[:-1]*sizeof(feature_node) + prob.x_space.ctypes.data
+        for xi in rows:
+            yield xi
+
 def predict(y, x, m, options=""):
     """
     predict(y, x, m [, options]) -> (pred_labels, pred_metrics, pred_values)
@@ -234,8 +252,9 @@ def predict(y, x, m, options=""):
     pred_labels = []
     pred_values = []
 
-    if scipy and isinstance(x, sparse.spmatrix):
+    if scipy and isinstance(x, (np.ndarray, sparse.spmatrix)):
         nr_instance = x.shape[0]
+        x_rows = gen_feature_node_rows(x, nr_feature, biasterm)
     else:
         nr_instance = len(x)
 
@@ -244,12 +263,11 @@ def predict(y, x, m, options=""):
             raise TypeError('probability output is only supported for logistic regression')
         prob_estimates = (c_double * nr_class)()
         for i in range(nr_instance):
-            if scipy and isinstance(x, sparse.spmatrix):
-                indslice = slice(x.indptr[i], x.indptr[i+1])
-                xi, idx = gen_feature_nodearray((x.indices[indslice], x.data[indslice]), feature_max=nr_feature)
+            if scipy and isinstance(x, (np.ndarray, sparse.spmatrix)):
+                xi = next(x_rows)
             else:
                 xi, idx = gen_feature_nodearray(x[i], feature_max=nr_feature)
-            xi[-2] = biasterm
+                xi[-2] = biasterm
             label = liblinear.predict_probability(m, xi, prob_estimates)
             values = prob_estimates[:nr_class]
             pred_labels += [label]
@@ -261,12 +279,11 @@ def predict(y, x, m, options=""):
             nr_classifier = nr_class
         dec_values = (c_double * nr_classifier)()
         for i in range(nr_instance):
-            if scipy and isinstance(x, sparse.spmatrix):
-                indslice = slice(x.indptr[i], x.indptr[i+1])
-                xi, idx = gen_feature_nodearray((x.indices[indslice], x.data[indslice]), feature_max=nr_feature)
+            if scipy and isinstance(x, (np.ndarray, sparse.spmatrix)):
+                xi = next(x_rows)
             else:
                 xi, idx = gen_feature_nodearray(x[i], feature_max=nr_feature)
-            xi[-2] = biasterm
+                xi[-2] = biasterm
             label = liblinear.predict_values(m, xi, dec_values)
             values = dec_values[:nr_classifier]
             pred_labels += [label]
