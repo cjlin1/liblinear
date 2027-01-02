@@ -583,7 +583,7 @@ class Solver_MCSVM_CS
 	private:
 		void solve_sub_problem(double A_i, int yi, double C_yi, int active_i, double *alpha_new);
 		bool be_shrunk(int i, int m, int yi, double alpha_i, double minG);
-		double *B, *C, *G;
+		double *B, *C, *G, *D;
 		int w_size, l;
 		int nr_class;
 		int max_iter;
@@ -601,6 +601,7 @@ Solver_MCSVM_CS::Solver_MCSVM_CS(const problem *prob, int nr_class, double *weig
 	this->prob = prob;
 	this->B = new double[nr_class];
 	this->G = new double[nr_class];
+	this->D = new double[nr_class];
 	this->C = weighted_C;
 }
 
@@ -608,26 +609,71 @@ Solver_MCSVM_CS::~Solver_MCSVM_CS()
 {
 	delete[] B;
 	delete[] G;
+	delete[] D;
 }
 
-int compare_double(const void *a, const void *b)
+static inline void sort_desc(double *a, int n)
 {
-	if(*(double *)a > *(double *)b)
-		return -1;
-	if(*(double *)a < *(double *)b)
-		return 1;
-	return 0;
+	if(n <= 16)
+	{
+		for(int i = 1; i < n; i++)
+		{
+			double key = a[i];
+			int j = i - 1;
+			while(j >= 0 && a[j] < key)
+			{
+				a[j+1] = a[j];
+				j--;
+			}
+			a[j+1] = key;
+		}
+		return;
+	}
+	for(int start = (n - 2) / 2; start >= 0; start--)
+	{
+		int root = start;
+		while(2 * root + 1 < n)
+		{
+			int child = 2 * root + 1;
+			if(child + 1 < n && a[child + 1] < a[child])
+				child++;
+			if(a[child] < a[root])
+			{
+				swap(a[root], a[child]);
+				root = child;
+			}
+			else
+				break;
+		}
+	}
+	for(int end = n - 1; end > 0; end--)
+	{
+		swap(a[0], a[end]);
+		int root = 0;
+		while(2 * root + 1 < end)
+		{
+			int child = 2 * root + 1;
+			if(child + 1 < end && a[child + 1] < a[child])
+				child++;
+			if(a[child] < a[root])
+			{
+				swap(a[root], a[child]);
+				root = child;
+			}
+			else
+				break;
+		}
+	}
 }
 
 void Solver_MCSVM_CS::solve_sub_problem(double A_i, int yi, double C_yi, int active_i, double *alpha_new)
 {
 	int r;
-	double *D;
 
-	clone(D, B, active_i);
+	memcpy(D, B, sizeof(double)*(size_t)active_i);
 	if(yi < active_i)
 		D[yi] += A_i*C_yi;
-	qsort(D, active_i, sizeof(double), compare_double);
+	sort_desc(D, active_i);
 
 	double beta = D[0] - A_i*C_yi;
 	for(r=1;r<active_i && beta<r*D[r];r++)
@@ -641,7 +687,6 @@ void Solver_MCSVM_CS::solve_sub_problem(double A_i, int yi, double C_yi, int act
 		else
 			alpha_new[r] = min((double)0, (beta - B[r])/A_i);
 	}
-	delete[] D;
 }
 
 bool Solver_MCSVM_CS::be_shrunk(int i, int m, int yi, double alpha_i, double minG)
@@ -719,18 +764,101 @@ void Solver_MCSVM_CS::Solve(double *w)
 
 			if(Ai > 0)
 			{
-				for(m=0;m<active_size_i[i];m++)
-					G[m] = 1;
-				if(y_index[i] < active_size_i[i])
-					G[y_index[i]] = 0;
-
+				int active_i = active_size_i[i];
 				feature_node *xi = prob->x[i];
-				while(xi->index!= -1)
+				if(active_i == 2)
 				{
-					double *w_i = &w[(xi->index-1)*nr_class];
-					for(m=0;m<active_size_i[i];m++)
-						G[m] += w_i[alpha_index_i[m]]*(xi->value);
-					xi++;
+					int a0 = alpha_index_i[0];
+					int a1 = alpha_index_i[1];
+					double g0 = (y_index[i] == 0) ? 0.0 : 1.0;
+					double g1 = (y_index[i] == 1) ? 0.0 : 1.0;
+					while(xi->index != -1)
+					{
+						const double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						g0 += w_i[a0]*val;
+						g1 += w_i[a1]*val;
+						xi++;
+					}
+					G[0] = g0;
+					G[1] = g1;
+				}
+				else if(active_i == 3)
+				{
+					int a0 = alpha_index_i[0];
+					int a1 = alpha_index_i[1];
+					int a2 = alpha_index_i[2];
+					double g0 = (y_index[i] == 0) ? 0.0 : 1.0;
+					double g1 = (y_index[i] == 1) ? 0.0 : 1.0;
+					double g2 = (y_index[i] == 2) ? 0.0 : 1.0;
+					while(xi->index != -1)
+					{
+						const double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						g0 += w_i[a0]*val;
+						g1 += w_i[a1]*val;
+						g2 += w_i[a2]*val;
+						xi++;
+					}
+					G[0] = g0;
+					G[1] = g1;
+					G[2] = g2;
+				}
+				else if(active_i == 4)
+				{
+					int a0 = alpha_index_i[0];
+					int a1 = alpha_index_i[1];
+					int a2 = alpha_index_i[2];
+					int a3 = alpha_index_i[3];
+					double g0 = (y_index[i] == 0) ? 0.0 : 1.0;
+					double g1 = (y_index[i] == 1) ? 0.0 : 1.0;
+					double g2 = (y_index[i] == 2) ? 0.0 : 1.0;
+					double g3 = (y_index[i] == 3) ? 0.0 : 1.0;
+					while(xi->index != -1)
+					{
+						const double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						g0 += w_i[a0]*val;
+						g1 += w_i[a1]*val;
+						g2 += w_i[a2]*val;
+						g3 += w_i[a3]*val;
+						xi++;
+					}
+					G[0] = g0;
+					G[1] = g1;
+					G[2] = g2;
+					G[3] = g3;
+				}
+				else if(active_i == nr_class)
+				{
+					for(m=0;m<nr_class;m++)
+						D[m] = 1;
+					D[(int)prob->y[i]] = 0;
+					while(xi->index != -1)
+					{
+						const double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						for(m=0;m<nr_class;m++)
+							D[m] += w_i[m]*val;
+						xi++;
+					}
+					for(m=0;m<nr_class;m++)
+						G[m] = D[alpha_index_i[m]];
+				}
+				else
+				{
+					for(m=0;m<active_i;m++)
+						G[m] = 1;
+					if(y_index[i] < active_i)
+						G[y_index[i]] = 0;
+					while(xi->index != -1)
+					{
+						const double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						for(m=0;m<active_i;m++)
+							G[m] += w_i[alpha_index_i[m]]*val;
+						xi++;
+					}
 				}
 
 				double minG = INF;
@@ -800,12 +928,29 @@ void Solver_MCSVM_CS::Solve(double *w)
 				}
 
 				xi = prob->x[i];
-				while(xi->index != -1)
+				if(nz_d == 2)
 				{
-					double *w_i = &w[(xi->index-1)*nr_class];
-					for(m=0;m<nz_d;m++)
-						w_i[d_ind[m]] += d_val[m]*xi->value;
-					xi++;
+					int i0 = d_ind[0], i1 = d_ind[1];
+					double d0 = d_val[0], d1 = d_val[1];
+					while(xi->index != -1)
+					{
+						double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						w_i[i0] += d0*val;
+						w_i[i1] += d1*val;
+						xi++;
+					}
+				}
+				else if(nz_d > 0)
+				{
+					while(xi->index != -1)
+					{
+						double *w_i = &w[(xi->index-1)*nr_class];
+						double val = xi->value;
+						for(m=0;m<nz_d;m++)
+							w_i[d_ind[m]] += d_val[m]*val;
+						xi++;
+					}
 				}
 			}
 		}
@@ -3293,14 +3438,32 @@ double predict_values(const struct model *model_, const struct feature_node *x, 
 		nr_w = nr_class;
 
 	const feature_node *lx=x;
-	for(i=0;i<nr_w;i++)
-		dec_values[i] = 0;
-	for(; (idx=lx->index)!=-1; lx++)
+	if(nr_w == 1)
 	{
-		// the dimension of testing data may exceed that of training
-		if(idx<=n)
-			for(i=0;i<nr_w;i++)
-				dec_values[i] += w[(idx-1)*nr_w+i]*lx->value;
+		double sum = 0;
+		for(; (idx=lx->index)!=-1; lx++)
+		{
+			// the dimension of testing data may exceed that of training
+			if(idx<=n)
+				sum += w[idx-1]*lx->value;
+		}
+		dec_values[0] = sum;
+	}
+	else
+	{
+		for(i=0;i<nr_w;i++)
+			dec_values[i] = 0;
+		for(; (idx=lx->index)!=-1; lx++)
+		{
+			// the dimension of testing data may exceed that of training
+			if(idx<=n)
+			{
+				const double val = lx->value;
+				const double *wi = &w[(idx-1)*nr_w];
+				for(i=0;i<nr_w;i++)
+					dec_values[i] += wi[i]*val;
+			}
+		}
 	}
 	if(check_oneclass_model(model_))
 		dec_values[0] -= model_->rho;
